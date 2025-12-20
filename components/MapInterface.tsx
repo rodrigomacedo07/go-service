@@ -1,60 +1,112 @@
 // components/MapInterface.tsx
 'use client'
 
-import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
+import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
-// --- CORREÇÃO DOS ÍCONES ---
-// Usando links diretos do GitHub (Raw) que são mais estáveis para demo
-const blueIcon = new L.Icon({
-  iconUrl: 'https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+// Ícones Seguros
+const safeIconUrl = 'https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon.png';
+const safeShadowUrl = 'https://unpkg.com/leaflet@1.7.1/dist/images/marker-shadow.png';
+
+const blueIcon = L.icon({
+  iconUrl: safeIconUrl,
+  shadowUrl: safeShadowUrl,
   iconSize: [25, 41],
   iconAnchor: [12, 41],
   popupAnchor: [1, -34],
-  shadowSize: [41, 41]
+  shadowSize: [41, 41],
+  className: 'marker-blue' 
 });
 
-const redIcon = new L.Icon({
-  iconUrl: 'https://unpkg.com/leaflet@1.7.1/dist/images/marker-icon.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+const redIcon = L.icon({ 
+  iconUrl: safeIconUrl, 
+  shadowUrl: safeShadowUrl,
   iconSize: [25, 41],
   iconAnchor: [12, 41],
   popupAnchor: [1, -34],
-  shadowSize: [41, 41]
+  shadowSize: [41, 41],
+  className: 'marker-red'
 });
 
-// Componente para Mover o Mapa Suavemente (Animação)
-function FlyToLocation({ coords }: { coords: [number, number] | null }) {
+// 1. OUVINTE DE EVENTOS (Agora retorna o ZOOM também)
+function MapEventHandler({ onMapChange }: { onMapChange?: (bounds: any, center: any, zoom: number) => void }) {
+  const map = useMapEvents({
+    moveend: () => { if (onMapChange) onMapChange(map.getBounds(), map.getCenter(), map.getZoom()) },
+    load: () => { if (onMapChange) onMapChange(map.getBounds(), map.getCenter(), map.getZoom()) }
+  })
+  return null
+}
+
+// 2. CONTROLE DE VOO (Aceita Zoom opcional)
+function FlyToLocation({ coords, zoom }: { coords: [number, number] | null, zoom?: number }) {
   const map = useMap();
   useEffect(() => {
     if (coords) {
-      map.flyTo(coords, 17, { // Zoom 17 (bem perto)
-        duration: 1.5 // Animação de 1.5 segundos
-      });
+      // Se tiver zoom definido, usa ele. Se não, usa 16 como padrão de "foco em pessoa".
+      const targetZoom = zoom || 16; 
+      map.flyTo(coords, targetZoom, { duration: 1.0, easeLinearity: 0.5 });
     }
-  }, [coords, map]);
+  }, [coords, zoom, map]);
   return null;
 }
 
-// Centraliza na primeira vez
+// 3. ENQUADRAMENTO AUTOMÁTICO (NOVO)
+// Isso faz o mapa "abraçar" todos os pontos encontrados na busca inicial
+function AutoFitBounds({ points, shouldFit }: { points: any[], shouldFit: boolean }) {
+  const map = useMap();
+  const hasFitted = useRef(false);
+
+  useEffect(() => {
+    if (shouldFit && points.length > 0 && !hasFitted.current) {
+      const group = L.featureGroup(
+        points.map(p => L.marker([p.lat, p.lng]))
+      );
+      const bounds = group.getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+        hasFitted.current = true; // Garante que só faz isso na primeira vez da busca
+      }
+    }
+    // Resetar o ref se a lista mudar drasticamente (opcional, aqui mantemos simples)
+  }, [points, shouldFit, map]);
+
+  return null;
+}
+
 function InitialCenter({ center }: { center: [number, number] }) {
   const map = useMap();
   useEffect(() => {
     map.setView(center, 15);
-  }, [center, map]); // Só roda se o center inicial mudar
+  }, [center, map]);
   return null;
 }
 
 interface MapProps {
   userLocation: [number, number];
-  focusLocation: [number, number] | null; // Nova prop
-  providers: any[];
-  onRequest: (providerId: string) => void;
+  focusLocation?: [number, number] | null;
+  focusZoom?: number; // Novo: Zoom específico
+  points: any[]; 
+  onMarkerClick?: (id: string, lat: number, lng: number) => void;
+  onMapChange?: (bounds: any, center: any, zoom: number) => void;
+  fitBoundsOnLoad?: boolean; // Novo: Se deve enquadrar todos
+  viewMode?: 'client' | 'provider';
 }
 
-export default function MapInterface({ userLocation, focusLocation, providers, onRequest }: MapProps) {
+export default function MapInterface({ 
+  userLocation, 
+  focusLocation,
+  focusZoom,
+  points, 
+  onMarkerClick,
+  onMapChange,
+  fitBoundsOnLoad = false,
+  viewMode = 'client' 
+}: MapProps) {
+  
+  const myIcon = blueIcon 
+  const otherIcon = blueIcon 
+
   return (
     <MapContainer 
       center={userLocation} 
@@ -62,39 +114,31 @@ export default function MapInterface({ userLocation, focusLocation, providers, o
       style={{ height: '100%', width: '100%' }}
       zoomControl={false}
     >
-      <TileLayer
-        attribution='&copy; OSM'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
+      <TileLayer attribution='&copy; OSM' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       
       <InitialCenter center={userLocation} />
-      <FlyToLocation coords={focusLocation} />
+      
+      {/* Componente que voa para um ponto específico */}
+      <FlyToLocation coords={focusLocation || null} zoom={focusZoom} />
+      
+      {/* Componente que enquadra todos os pontos (Busca Inicial) */}
+      <AutoFitBounds points={points} shouldFit={fitBoundsOnLoad && !focusLocation} />
+      
+      <MapEventHandler onMapChange={onMapChange} />
 
-      {/* Você */}
-      <Marker position={userLocation} icon={blueIcon}>
-        <Popup>Você está aqui</Popup>
-      </Marker>
+      <Marker position={userLocation} icon={myIcon} />
 
-      {/* Profissionais */}
-      {providers.map((provider) => (
+      {(points || []).map((point) => (
         <Marker 
-          key={provider.user_id} 
-          position={[provider.lat, provider.lng]}
-          icon={redIcon}
-        >
-          <Popup>
-            <div className="text-center min-w-[150px]">
-              <h3 className="font-bold text-lg">{provider.profiles?.name}</h3>
-              <p className="text-sm font-semibold text-blue-600 mb-2 uppercase">{provider.profiles?.service_type}</p>
-              <button 
-                onClick={() => onRequest(provider.user_id)}
-                className="bg-black text-white px-4 py-2 rounded font-bold w-full hover:bg-gray-800"
-              >
-                CHAMAR
-              </button>
-            </div>
-          </Popup>
-        </Marker>
+          key={point.user_id} 
+          position={[point.lat, point.lng]}
+          icon={otherIcon}
+          eventHandlers={{
+            click: () => {
+              if (onMarkerClick) onMarkerClick(point.user_id, point.lat, point.lng)
+            }
+          }}
+        />
       ))}
     </MapContainer>
   )
